@@ -1,10 +1,11 @@
 # deerngo-bot
 
-Go backend scaffold for **Deerngo Bot — Viewer Relationship Management (VRM)**.
+Go backend for **Deerngo Bot — Viewer Relationship Management (VRM)**.
 
-This repository contains the Phase 1 project foundation only. The business
-endpoints are registered and deliberately return `501 NOT_IMPLEMENTED` until
-the PO creates sprint issues and the implementation branches are started.
+The first Sprint 1 slice is implemented: subscriber registration is backed by
+PostgreSQL and `POST /api/v1/subscribers` follows the API contract. The other
+Phase 1 business endpoints remain explicitly scaffolded until their sprint
+issues are implemented.
 
 ## Stack
 
@@ -21,7 +22,9 @@ the PO creates sprint issues and the implementation branches are started.
 cmd/server/main.go              Application entry point
 internal/config/                 Environment configuration
 internal/database/               sqlx/pgx connection helper
-internal/handler/                HTTP handlers and API placeholders
+internal/handler/                HTTP handlers and API validation
+internal/repository/             PostgreSQL queries and models
+internal/service/                Subscriber business logic
 internal/server/                 Fiber application and route registration
 migrations/                      PostgreSQL up/down migrations
 Dockerfile                       Multi-stage Linux container build
@@ -35,21 +38,37 @@ From this directory:
 
 ```bash
 go mod download
+export DATABASE_URL='postgres://postgres:<password>@127.0.0.1:5432/deerngo?sslmode=disable'
 go test ./...
 go vet ./...
 go build -o bin/deerngo-bot ./cmd/server
-go run ./cmd/server
 ```
 
-The local server listens on port `8008` by default. Verify the scaffold:
+Apply the initial migration before starting the API:
+
+```bash
+migrate -path migrations -database "$DATABASE_URL" up
+```
+
+Start the server:
+
+```bash
+DATABASE_URL="$DATABASE_URL" go run ./cmd/server
+```
+
+The local server listens on port `8008` by default. Verify the live endpoint:
 
 ```bash
 curl http://localhost:8008/healthz
-curl http://localhost:8008/api/v1/scoreboard
+curl -i -X POST http://localhost:8008/api/v1/subscribers \
+  -H 'Content-Type: application/json' \
+  -d '{"youtube_handle":"@viewer1","display_name":"Viewer One","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}'
 ```
 
-The health endpoint returns `200`. Planned business routes return `501` by
-design until their sprint implementation is delivered.
+The health endpoint returns `200`. A new subscriber returns `201`; a repeated
+handle returns `200` and preserves the earliest subscription timestamp. The
+points, scoreboard, and EasyDonate routes remain `501 NOT_IMPLEMENTED` until
+their respective issues are delivered.
 
 ## Configuration
 
@@ -67,7 +86,8 @@ variables from the process environment; it does not load `.env` automatically.
 ## Database migrations
 
 The initial migration creates the four Phase 1 tables, indexes, constraints,
-updated-at triggers, and the guarded donation-to-points trigger:
+updated-at triggers, and the guarded donation-to-points trigger. The API must
+be started with a database that has this migration applied:
 
 ```bash
 migrate -path migrations -database "$DATABASE_URL" up
@@ -95,14 +115,38 @@ Create the external network once on a development machine if necessary:
 docker network create db-network
 ```
 
-## Planned API surface
+## Subscriber registration behavior
 
-| Method | Path | Phase |
+`POST /api/v1/subscribers` accepts `youtube_handle`, `display_name`,
+`subscribed_at`, and `source`. The HTTP endpoint accepts `source=streamer_bot`
+and the service layer also supports `source=youtube_api` for the upcoming
+YouTube scheduler. Handles are normalized to lowercase without a leading `@`
+for storage, while API responses include the public `@` form.
+
+Validation failures use the shared `VALIDATION_ERROR` shape with field-level
+details. Database failures return a generic `INTERNAL_ERROR` response without
+leaking connection or SQL details.
+
+## API surface
+
+| Method | Path | Status |
 |---|---|---|
-| `POST` | `/api/v1/subscribers` | Sprint 1 |
-| `GET` | `/api/v1/points/{handle}` | Sprint 2 |
-| `GET` | `/api/v1/scoreboard` | Sprint 3 |
-| `POST` | `/api/v1/webhooks/easydonate` | Sprint 2 |
+| `POST` | `/api/v1/subscribers` | Sprint 1 — implemented |
+| `GET` | `/api/v1/points/{handle}` | Sprint 2 — scaffolded |
+| `GET` | `/api/v1/scoreboard` | Sprint 3 — scaffolded |
+| `POST` | `/api/v1/webhooks/easydonate` | Sprint 2 — scaffolded |
+
+## Integration test
+
+The PostgreSQL repository test is opt-in so a plain local `go test ./...` does
+not require credentials. Run it against an isolated test database after
+applying the migration:
+
+```bash
+DEERNGO_TEST_DATABASE_URL='postgres://postgres:<password>@127.0.0.1:5432/deerngo_test?sslmode=disable' \
+  go test ./internal/repository \
+  -run TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp -v
+```
 
 The source contracts remain in the shared project specification at
 `F:\projects\project_spec\external_spec\deerngo_bot`.
@@ -110,23 +154,23 @@ The source contracts remain in the shared project specification at
 ## Branches and commits
 
 The repository uses `main` for the stable line and `develop` for integration.
-Feature branches follow the plan, for example:
+Feature branches follow the issue-traceable workflow, for example:
 
 ```text
-feat/sprint1-subscribers
-feat/sprint2-points
-feat/sprint3-scoreboard-api
+feat/issue-2-subscriber-api
+feat/issue-3-youtube-poller
+feat/issue-1-subscriber-hybrid
 ```
 
 Use Conventional Commits, for example:
 
 ```text
-feat(subscribers): add subscriber registration endpoint
+feat(subscribers): add registration endpoint
 ```
 
 ## Scope note
 
-No GitHub remote is configured by this setup step. Add the remote and push
-`main`/`develop` when the repository location has been confirmed.
+Deployment remains manual and approval-controlled for Phase 1 until the
+DevOps/PO deployment workflow conflict is resolved.
 
 
