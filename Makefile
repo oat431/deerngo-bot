@@ -1,6 +1,6 @@
 BINARY := deerngo-bot
 
-.PHONY: all build test vet fmt run clean docker-build docker-up docker-down migrate-up migrate-down
+.PHONY: all build test test-integration vet fmt run clean docker-build docker-up docker-down migrate-up migrate-down
 
 all: test build
 
@@ -9,6 +9,10 @@ build:
 
 test:
 	go test ./...
+
+test-integration:
+	@test -n "$(DEERNGO_TEST_DATABASE_URL)" || (echo "DEERNGO_TEST_DATABASE_URL is required for integration tests" >&2; exit 1)
+	DEERNGO_TEST_DATABASE_URL="$(DEERNGO_TEST_DATABASE_URL)" go test ./internal/repository ./internal/server -count=1 -v
 
 vet:
 	go vet ./...

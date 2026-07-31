@@ -138,15 +138,18 @@ leaking connection or SQL details.
 
 ## Integration test
 
-The PostgreSQL repository test is opt-in so a plain local `go test ./...` does
-not require credentials. Run it against an isolated test database after
-applying the migration:
+The PostgreSQL integration gate is separate from the default unit suite. The
+gate fails if `DEERNGO_TEST_DATABASE_URL` is missing, so CI or a PR reviewer
+cannot accidentally treat skipped database tests as a passing integration
+verification. Apply the migration to an isolated test database first, then run:
 
 ```bash
-DEERNGO_TEST_DATABASE_URL='postgres://postgres:<password>@127.0.0.1:5432/deerngo_test?sslmode=disable' \
-  go test ./internal/repository \
-  -run TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp -v
+DEERNGO_TEST_DATABASE_URL='postgres://postgres:***@127.0.0.1:5432/deerngo_test?sslmode=disable' \
+  make test-integration
 ```
+
+`make test-integration` runs both the repository and HTTP/PostgreSQL
+integration tests with `-count=1 -v`.
 
 The source contracts remain in the shared project specification at
 `F:\projects\project_spec\external_spec\deerngo_bot`.

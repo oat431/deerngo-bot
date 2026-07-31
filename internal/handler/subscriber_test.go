@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -112,12 +115,62 @@ func TestSubscriberHandlerReportsAllMissingFields(t *testing.T) {
 	if errorBody["code"] != "VALIDATION_ERROR" {
 		t.Fatalf("expected VALIDATION_ERROR, got %#v", errorBody["code"])
 	}
+	if errorBody["message"] != "youtube_handle is required" {
+		t.Fatalf("expected first field message, got %#v", errorBody["message"])
+	}
+
 	details, ok := errorBody["details"].([]any)
 	if !ok || len(details) != 4 {
 		t.Fatalf("expected four field errors, got %#v", errorBody["details"])
 	}
+	expectedMessages := map[string]string{
+		"youtube_handle": "This field is required",
+		"display_name":   "This field is required",
+		"subscribed_at":  "This field is required",
+		"source":         "This field is required",
+	}
+	for _, rawDetail := range details {
+		detail, ok := rawDetail.(map[string]any)
+		if !ok {
+			t.Fatalf("expected field detail object, got %#v", rawDetail)
+		}
+		field, ok := detail["field"].(string)
+		if !ok {
+			t.Fatalf("expected field name, got %#v", detail["field"])
+		}
+		if detail["message"] != expectedMessages[field] {
+			t.Errorf("%s: expected %q, got %#v", field, expectedMessages[field], detail["message"])
+		}
+		delete(expectedMessages, field)
+	}
+	if len(expectedMessages) != 0 {
+		t.Fatalf("missing field errors: %#v", expectedMessages)
+	}
 	if stub.callCount != 0 {
 		t.Fatal("service must not be called for invalid input")
+	}
+}
+
+func TestSubscriberHandlerSeparatesLengthValidationMessage(t *testing.T) {
+	stub := &subscriberCreatorStub{}
+	app := fiber.New()
+	app.Post("/api/v1/subscribers", NewSubscriberHandler(stub).Create)
+
+	body := fmt.Sprintf(`{"youtube_handle":"@%s","display_name":"Viewer One","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}`, strings.Repeat("a", 101))
+	response := postSubscriber(t, app, body)
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", response.StatusCode)
+	}
+
+	decoded := decodeJSON(t, response)
+	errorBody := decoded["error"].(map[string]any)
+	if errorBody["message"] != "youtube_handle must be 100 characters or less" {
+		t.Fatalf("expected handle length message, got %#v", errorBody["message"])
+	}
+	details := errorBody["details"].([]any)
+	detail := details[0].(map[string]any)
+	if detail["message"] != "This field must be 100 characters or less" {
+		t.Fatalf("expected handle length detail, got %#v", detail["message"])
 	}
 }
 
@@ -175,6 +228,24 @@ func TestSubscriberHandlerReturnsInternalErrorWithoutDetails(t *testing.T) {
 	}
 }
 
+func TestSubscriberHandlerLogsInternalError(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	stub := &subscriberCreatorStub{err: errors.New("database unavailable")}
+	app := fiber.New()
+	app.Post("/api/v1/subscribers", NewSubscriberHandler(stub, logger).Create)
+
+	response := postSubscriber(t, app, `{"youtube_handle":"@viewer1","display_name":"Viewer One","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}`)
+	closeResponseBody(t, response)
+
+	if !strings.Contains(logs.String(), "subscriber registration failed") {
+		t.Fatalf("expected registration failure log, got %q", logs.String())
+	}
+	if !strings.Contains(logs.String(), "database unavailable") {
+		t.Fatalf("expected internal error in log, got %q", logs.String())
+	}
+}
+
 func postSubscriber(t *testing.T, app *fiber.App, body string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "/api/v1/subscribers", strings.NewReader(body))
@@ -202,4 +273,11 @@ func decodeJSON(t *testing.T, response *http.Response) map[string]any {
 		t.Fatalf("decode JSON %q: %v", body, err)
 	}
 	return decoded
+}
+
+func closeResponseBody(t *testing.T, response *http.Response) {
+	t.Helper()
+	if err := response.Body.Close(); err != nil {
+		t.Fatalf("close response body: %v", err)
+	}
 }

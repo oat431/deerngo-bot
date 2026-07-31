@@ -1,10 +1,13 @@
 package server
 
 import (
+	"time"
+
 	"oat431/deerngo-bot/internal/config"
 	"oat431/deerngo-bot/internal/handler"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/limiter"
 )
 
 // Dependencies contains the business handlers wired into the HTTP app.
@@ -21,15 +24,32 @@ func New(_ config.Config, dependencies ...Dependencies) *fiber.App {
 	app.Get("/", handler.Root)
 	app.Get("/healthz", handler.Health)
 
-	api := app.Group("/api/v1")
+	standardAPI := app.Group("/api/v1", rateLimit(100))
 	if len(dependencies) > 0 && dependencies[0].SubscriberHandler != nil {
-		api.Post("/subscribers", dependencies[0].SubscriberHandler)
+		standardAPI.Post("/subscribers", dependencies[0].SubscriberHandler)
 	} else {
-		api.Post("/subscribers", handler.NotImplemented)
+		standardAPI.Post("/subscribers", handler.NotImplemented)
 	}
-	api.Get("/points/:handle", handler.NotImplemented)
-	api.Get("/scoreboard", handler.NotImplemented)
-	api.Post("/webhooks/easydonate", handler.NotImplemented)
+	standardAPI.Get("/points/:handle", handler.NotImplemented)
+	standardAPI.Get("/scoreboard", handler.NotImplemented)
+
+	webhookAPI := app.Group("/api/v1/webhooks", rateLimit(200))
+	webhookAPI.Post("/easydonate", handler.NotImplemented)
 
 	return app
+}
+
+func rateLimit(max int) fiber.Handler {
+	return limiter.New(limiter.Config{
+		Max:        max,
+		Expiration: time.Minute,
+		LimitReached: func(c fiber.Ctx) error {
+			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+				"error": fiber.Map{
+					"code":    "RATE_LIMITED",
+					"message": "Too many requests",
+				},
+			})
+		},
+	})
 }

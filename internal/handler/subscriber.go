@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,10 +16,15 @@ import (
 // SubscriberHandler exposes the subscriber registration HTTP contract.
 type SubscriberHandler struct {
 	registrar service.SubscriberRegistrar
+	logger    *slog.Logger
 }
 
-func NewSubscriberHandler(registrar service.SubscriberRegistrar) *SubscriberHandler {
-	return &SubscriberHandler{registrar: registrar}
+func NewSubscriberHandler(registrar service.SubscriberRegistrar, loggers ...*slog.Logger) *SubscriberHandler {
+	logger := slog.Default()
+	if len(loggers) > 0 && loggers[0] != nil {
+		logger = loggers[0]
+	}
+	return &SubscriberHandler{registrar: registrar, logger: logger}
 }
 
 type registerSubscriberRequest struct {
@@ -55,7 +61,7 @@ func (h *SubscriberHandler) Create(c fiber.Ctx) error {
 	}
 
 	if details := validateRegisterRequest(request); len(details) > 0 {
-		return validationError(c, details[0].Message, details)
+		return validationError(c, validationMessage(details[0]), details)
 	}
 
 	subscribedAt, err := time.Parse(time.RFC3339, strings.TrimSpace(request.SubscribedAt))
@@ -73,7 +79,7 @@ func (h *SubscriberHandler) Create(c fiber.Ctx) error {
 		Source:        request.Source,
 	})
 	if err != nil {
-		return handleSubscriberServiceError(c, err)
+		return h.handleSubscriberServiceError(c, err)
 	}
 
 	status := fiber.StatusOK
@@ -95,19 +101,32 @@ func (h *SubscriberHandler) Create(c fiber.Ctx) error {
 func validateRegisterRequest(request registerSubscriberRequest) []fieldError {
 	var details []fieldError
 
-	if strings.TrimSpace(request.YouTubeHandle) == "" ||
-		utf8.RuneCountInString(service.NormalizeYouTubeHandle(request.YouTubeHandle)) > 100 {
+	handle := service.NormalizeYouTubeHandle(request.YouTubeHandle)
+	if handle == "" {
 		details = append(details, fieldError{
 			Field:   "youtube_handle",
-			Message: "This field is required and must be 100 characters or less",
+			Message: "This field is required",
+		})
+	} else if utf8.RuneCountInString(handle) > 100 {
+		details = append(details, fieldError{
+			Field:   "youtube_handle",
+			Message: "This field must be 100 characters or less",
 		})
 	}
-	if strings.TrimSpace(request.DisplayName) == "" || utf8.RuneCountInString(strings.TrimSpace(request.DisplayName)) > 255 {
+
+	displayName := strings.TrimSpace(request.DisplayName)
+	if displayName == "" {
 		details = append(details, fieldError{
 			Field:   "display_name",
-			Message: "This field is required and must be 255 characters or less",
+			Message: "This field is required",
+		})
+	} else if utf8.RuneCountInString(displayName) > 255 {
+		details = append(details, fieldError{
+			Field:   "display_name",
+			Message: "This field must be 255 characters or less",
 		})
 	}
+
 	if strings.TrimSpace(request.SubscribedAt) == "" {
 		details = append(details, fieldError{
 			Field:   "subscribed_at",
@@ -129,7 +148,7 @@ func validateRegisterRequest(request registerSubscriberRequest) []fieldError {
 	return details
 }
 
-func handleSubscriberServiceError(c fiber.Ctx, err error) error {
+func (h *SubscriberHandler) handleSubscriberServiceError(c fiber.Ctx, err error) error {
 	switch {
 	case errors.Is(err, service.ErrInvalidHandle):
 		return validationError(c, "youtube_handle is invalid", []fieldError{{Field: "youtube_handle", Message: "This field is invalid"}})
@@ -140,12 +159,26 @@ func handleSubscriberServiceError(c fiber.Ctx, err error) error {
 	case errors.Is(err, service.ErrInvalidSource):
 		return validationError(c, "source must be streamer_bot", []fieldError{{Field: "source", Message: "Must be streamer_bot"}})
 	default:
+		h.logger.Error("subscriber registration failed", "operation", "register_subscriber", "error", err)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": fiber.Map{
 				"code":    "INTERNAL_ERROR",
 				"message": "An internal error occurred",
 			},
 		})
+	}
+}
+
+func validationMessage(detail fieldError) string {
+	switch detail.Message {
+	case "This field is required":
+		return detail.Field + " is required"
+	case "This field must be 100 characters or less":
+		return detail.Field + " must be 100 characters or less"
+	case "This field must be 255 characters or less":
+		return detail.Field + " must be 255 characters or less"
+	default:
+		return detail.Message
 	}
 }
 
