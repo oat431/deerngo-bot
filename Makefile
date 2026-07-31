@@ -1,6 +1,6 @@
 BINARY := deerngo-bot
 
-.PHONY: all build test vet fmt run clean docker-build docker-up docker-down migrate-up migrate-down
+.PHONY: all build test test-integration vet fmt run clean docker-build docker-up docker-down migrate-up migrate-down
 
 all: test build
 
@@ -9,6 +9,12 @@ build:
 
 test:
 	go test ./...
+
+# Integration tests require a live PostgreSQL database.
+# Packages are serialized (-p=1) to avoid cross-package fixture interference.
+test-integration:
+	@test -n "$(DEERNGO_TEST_DATABASE_URL)" || (echo "DEERNGO_TEST_DATABASE_URL is required for integration tests" >&2; exit 1)
+	DEERNGO_TEST_DATABASE_URL="$(DEERNGO_TEST_DATABASE_URL)" go test -p=1 -count=1 -v ./internal/repository ./internal/server
 
 vet:
 	go vet ./...
@@ -36,5 +42,3 @@ migrate-up:
 
 migrate-down:
 	migrate -path migrations -database "$(DATABASE_URL)" down 1
-
-
