@@ -10,9 +10,11 @@ build:
 test:
 	go test ./...
 
+# Integration tests require a live PostgreSQL database.
+# Packages are serialized (-p=1) to avoid cross-package fixture interference.
 test-integration:
 	@test -n "$(DEERNGO_TEST_DATABASE_URL)" || (echo "DEERNGO_TEST_DATABASE_URL is required for integration tests" >&2; exit 1)
-	DEERNGO_TEST_DATABASE_URL="$(DEERNGO_TEST_DATABASE_URL)" go test ./internal/repository ./internal/server -count=1 -v
+	DEERNGO_TEST_DATABASE_URL="$(DEERNGO_TEST_DATABASE_URL)" go test -p=1 -count=1 -v ./internal/repository ./internal/server
 
 vet:
 	go vet ./...
@@ -40,5 +42,3 @@ migrate-up:
 
 migrate-down:
 	migrate -path migrations -database "$(DATABASE_URL)" down 1
-
-

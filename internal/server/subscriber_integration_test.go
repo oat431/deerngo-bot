@@ -18,7 +18,15 @@ import (
 	"oat431/deerngo-bot/internal/service"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 )
+
+// uniqueHandle generates a per-test YouTube handle so that concurrent test
+// packages (e.g., `go test -p=N`) cannot interfere via shared rows.
+func uniqueHandle(t *testing.T) string {
+	t.Helper()
+	return "server_" + uuid.New().String()[:8]
+}
 
 func TestSubscriberRegistrationRouteAgainstPostgres(t *testing.T) {
 	dsn := os.Getenv("DEERNGO_TEST_DATABASE_URL")
@@ -33,10 +41,7 @@ func TestSubscriberRegistrationRouteAgainstPostgres(t *testing.T) {
 	}
 	defer db.Close()
 
-	if _, err := db.ExecContext(ctx, "TRUNCATE TABLE subscribers RESTART IDENTITY CASCADE"); err != nil {
-		t.Fatalf("reset subscribers table: %v", err)
-	}
-
+	handle := uniqueHandle(t)
 	subscriberRepository := repository.NewSubscriberRepository(db)
 	subscriberService := service.NewSubscriberService(subscriberRepository)
 	subscriberHandler := handler.NewSubscriberHandler(subscriberService)
@@ -45,13 +50,15 @@ func TestSubscriberRegistrationRouteAgainstPostgres(t *testing.T) {
 	})
 
 	firstTime := time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC)
-	createdResponse := postSubscriber(t, app, `{"youtube_handle":"@viewer1","display_name":"Viewer One","subscribed_at":"2026-07-31T10:15:00Z","source":"streamer_bot"}`)
+	createJSON := `{"youtube_handle":"@` + handle + `","display_name":"Viewer One","subscribed_at":"2026-07-31T10:15:00Z","source":"streamer_bot"}`
+	createdResponse := postSubscriber(t, app, createJSON)
 	if createdResponse.StatusCode != http.StatusCreated {
 		t.Fatalf("expected first request to return 201, got %d", createdResponse.StatusCode)
 	}
 	closeResponseBody(t, createdResponse)
 
-	upsertResponse := postSubscriber(t, app, `{"youtube_handle":"@viewer1","display_name":"Updated Viewer","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}`)
+	upsertJSON := `{"youtube_handle":"@` + handle + `","display_name":"Updated Viewer","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}`
+	upsertResponse := postSubscriber(t, app, upsertJSON)
 	if upsertResponse.StatusCode != http.StatusOK {
 		t.Fatalf("expected duplicate request to return 200, got %d", upsertResponse.StatusCode)
 	}
@@ -65,7 +72,7 @@ func TestSubscriberRegistrationRouteAgainstPostgres(t *testing.T) {
 		DisplayName  string    `db:"display_name"`
 		SubscribedAt time.Time `db:"subscribed_at"`
 	}
-	if err := db.GetContext(ctx, &stored, `SELECT display_name, subscribed_at FROM subscribers WHERE youtube_handle = 'viewer1'`); err != nil {
+	if err := db.GetContext(ctx, &stored, `SELECT display_name, subscribed_at FROM subscribers WHERE youtube_handle = $1`, handle); err != nil {
 		t.Fatalf("query stored subscriber: %v", err)
 	}
 	if stored.DisplayName != "Updated Viewer" {

@@ -136,20 +136,37 @@ leaking connection or SQL details.
 | `GET` | `/api/v1/scoreboard` | Sprint 3 — scaffolded |
 | `POST` | `/api/v1/webhooks/easydonate` | Sprint 2 — scaffolded |
 
+## CI
+
+GitHub Actions runs the full verification suite on every PR and push to
+`main`/`develop`. The workflow (`.github/workflows/ci.yml`) spins up a
+PostgreSQL 18 service, applies the migration, and runs:
+
+1. `gofmt` check
+2. `go vet`
+3. Unit tests (`go test -race`)
+4. Integration tests (`make test-integration`)
+5. Build check
+
+The integration gate is enforced in CI — a green PR run always exercises the
+PostgreSQL repository and HTTP paths. It cannot silently skip.
+
 ## Integration test
 
-The PostgreSQL integration gate is separate from the default unit suite. The
-gate fails if `DEERNGO_TEST_DATABASE_URL` is missing, so CI or a PR reviewer
-cannot accidentally treat skipped database tests as a passing integration
-verification. Apply the migration to an isolated test database first, then run:
+The PostgreSQL integration gate is separate from the default unit suite and
+runs with packages serialized (`-p=1`) to avoid cross-package fixture
+interference. The gate fails if `DEERNGO_TEST_DATABASE_URL` is missing.
+
+Apply the migration to an isolated test database first, then run:
 
 ```bash
 DEERNGO_TEST_DATABASE_URL='postgres://postgres:***@127.0.0.1:5432/deerngo_test?sslmode=disable' \
   make test-integration
 ```
 
-`make test-integration` runs both the repository and HTTP/PostgreSQL
-integration tests with `-count=1 -v`.
+Each test uses a unique UUID-based handle (`repo_...` / `server_...`) instead
+of `TRUNCATE` + fixed `viewer1`, so concurrent or repeated runs do not
+interfere.
 
 The source contracts remain in the shared project specification at
 `F:\projects\project_spec\external_spec\deerngo_bot`.

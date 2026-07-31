@@ -12,6 +12,13 @@ import (
 	"github.com/google/uuid"
 )
 
+// uniqueHandle generates a per-test YouTube handle so that concurrent test
+// packages (e.g., `go test -p=N`) cannot interfere via shared rows.
+func uniqueHandle(t *testing.T) string {
+	t.Helper()
+	return "repo_" + uuid.New().String()[:8]
+}
+
 func TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp(t *testing.T) {
 	dsn := os.Getenv("DEERNGO_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -25,17 +32,15 @@ func TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp(t *testing
 	}
 	defer db.Close()
 
-	if _, err := db.ExecContext(ctx, "TRUNCATE TABLE subscribers RESTART IDENTITY CASCADE"); err != nil {
-		t.Fatalf("reset subscribers table: %v", err)
-	}
-
-	repo := repository.NewSubscriberRepository(db)
+	handle := uniqueHandle(t)
 	firstTime := time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC)
 	laterTime := firstTime.Add(15 * time.Minute)
 
+	repo := repository.NewSubscriberRepository(db)
+
 	created, wasCreated, err := repo.Upsert(ctx, repository.Subscriber{
 		ID:            uuid.Nil,
-		YouTubeHandle: "viewer1",
+		YouTubeHandle: handle,
 		DisplayName:   "Viewer One",
 		SubscribedAt:  laterTime,
 		Source:        "streamer_bot",
@@ -51,7 +56,7 @@ func TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp(t *testing
 	}
 
 	updated, wasCreated, err := repo.Upsert(ctx, repository.Subscriber{
-		YouTubeHandle: "viewer1",
+		YouTubeHandle: handle,
 		DisplayName:   "Updated Viewer",
 		SubscribedAt:  firstTime,
 		Source:        "streamer_bot",
@@ -73,7 +78,7 @@ func TestPostgresSubscriberRepositoryUpsertPreservesEarliestTimestamp(t *testing
 	}
 
 	var count int
-	if err := db.GetContext(ctx, &count, `SELECT COUNT(*) FROM subscribers WHERE youtube_handle = 'viewer1'`); err != nil {
+	if err := db.GetContext(ctx, &count, `SELECT COUNT(*) FROM subscribers WHERE youtube_handle = $1`, handle); err != nil {
 		t.Fatalf("count subscriber rows: %v", err)
 	}
 	if count != 1 {
