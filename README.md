@@ -171,10 +171,14 @@ The tool exchanges the consent code for a refresh token and stores it in
 
 ### Google Cloud Console setup
 
-Add `http://127.0.0.1:18090/callback` to the Authorized redirect URIs in your
-Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client ID.
+**No redirect URI registration is needed.** The OAuth client is a **Desktop
+(installed) app** (`"installed"` type in `deerngo-oauth-api.json`). Google
+accepts loopback redirects (`http://localhost:<port>` / `http://127.0.0.1:<port>`)
+with any port for installed apps without console configuration.
 
-The OAuth scope is `https://www.googleapis.com/auth/youtube.readonly` (read-only).
+Ensure the OAuth scope `https://www.googleapis.com/auth/youtube.readonly`
+(read-only) is enabled on the consent screen, and that the app status is
+**In production** (testing-mode refresh tokens expire after 7 days).
 
 ## API surface
 
