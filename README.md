@@ -2,16 +2,17 @@
 
 Go backend for **Deerngo Bot — Viewer Relationship Management (VRM)**.
 
-The first Sprint 1 slice is implemented: subscriber registration is backed by
-PostgreSQL and `POST /api/v1/subscribers` follows the API contract. The other
-Phase 1 business endpoints remain explicitly scaffolded until their sprint
-issues are implemented.
+Sprint 1 subscriber capture is implemented: subscriber registration via
+`POST /api/v1/subscribers` and a 24/7 YouTube API polling scheduler that
+captures subscribers every 15 minutes via the YouTube Data API. The other
+Phase 1 business endpoints remain explicitly scaffolded.
 
 ## Stack
 
 - Go 1.25+
 - Fiber v3
 - sqlx + pgx PostgreSQL driver
+- YouTube Data API v3 (OAuth 2.0 refresh-token flow)
 - PostgreSQL 18 with `pg_trgm` and `uuid-ossp`
 - File-based migrations compatible with `golang-migrate`
 - Docker on the homelab `db-network`
@@ -19,13 +20,16 @@ issues are implemented.
 ## Repository layout
 
 ```text
-cmd/server/main.go              Application entry point
+cmd/server/main.go              Application entry point (HTTP + scheduler)
+cmd/oauth-init/main.go          One-time OAuth consent CLI (seeds refresh token)
 internal/config/                 Environment configuration
 internal/database/               sqlx/pgx connection helper
 internal/handler/                HTTP handlers and API validation
-internal/repository/             PostgreSQL queries and models
+internal/repository/             PostgreSQL queries (subscribers + oauth_tokens)
 internal/service/                Subscriber business logic
 internal/server/                 Fiber application and route registration
+internal/youtube/                YouTube Data API v3 client
+internal/scheduler/              Background poller (15-min subscriber polling)
 migrations/                      PostgreSQL up/down migrations
 Dockerfile                       Multi-stage Linux container build
 docker-compose.yml               Homelab deployment scaffold
@@ -81,6 +85,9 @@ variables from the process environment; it does not load `.env` automatically.
 | `DATABASE_URL` | empty | PostgreSQL connection string |
 | `EASYDONATE_WEBHOOK_SECRET` | empty | HMAC secret; required by webhook implementation |
 | `YOUTUBE_CHANNEL_ID` | empty | YouTube channel used by the polling scheduler |
+| `YOUTUBE_CLIENT_ID` | empty | Google OAuth client ID for the YouTube API |
+| `YOUTUBE_CLIENT_SECRET` | empty | Google OAuth client secret for the YouTube API |
+| `YOUTUBE_POLL_INTERVAL_MINUTES` | `15` | Polling interval (configurable for tests) |
 | `SCOREBOARD_ORIGIN` | `http://localhost:3008` | Allowed frontend origin |
 
 ## Database migrations
@@ -126,6 +133,48 @@ for storage, while API responses include the public `@` form.
 Validation failures use the shared `VALIDATION_ERROR` shape with field-level
 details. Database failures return a generic `INTERNAL_ERROR` response without
 leaking connection or SQL details.
+
+## YouTube subscriber polling
+
+The scheduler polls the YouTube Data API v3 every 15 minutes (configurable via
+`YOUTUBE_POLL_INTERVAL_MINUTES`) to capture subscribers who join outside live
+streams. It reuses the existing `SubscriberService.Register()` with
+`source=youtube_api`, so upsert and earliest-timestamp-preservation behavior is
+identical to the HTTP endpoint.
+
+### One-time OAuth setup
+
+Before the poller can run, store a refresh token in the `oauth_tokens` table:
+
+```bash
+# Set env vars (or pass as flags)
+export YOUTUBE_CHANNEL_ID=UCxxxxxxxxxxxxxxxxxxxxxxxxx
+export DATABASE_URL='postgres://postgres:***@127.0.0.1:5432/deerngo?sslmode=disable'
+
+# Run the consent flow (opens browser, waits for callback on :18090)
+go run ./cmd/oauth-init \
+  -credentials deerngo-oauth-api.json \
+  -channel-id "$YOUTUBE_CHANNEL_ID" \
+  -database-url "$DATABASE_URL"
+```
+
+The tool exchanges the consent code for a refresh token and stores it in
+`oauth_tokens(provider='youtube', youtube_channel_id=$YOUTUBE_CHANNEL_ID)`.
+
+### Poller behavior
+
+- **Happy path**: Fetches subscribers, upserts each with `source=youtube_api`.
+- **Empty response**: Logs and completes cleanly — no records changed.
+- **403 quotaExceeded**: Logs the error and skips the next poll cycle.
+- **401 Unauthorized**: Logs the error and alerts the operator for manual re-authentication.
+- **Interval**: A new cycle starts automatically after the configured interval.
+
+### Google Cloud Console setup
+
+Add `http://127.0.0.1:18090/callback` to the Authorized redirect URIs in your
+Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client ID.
+
+The OAuth scope is `https://www.googleapis.com/auth/youtube.readonly` (read-only).
 
 ## API surface
 
