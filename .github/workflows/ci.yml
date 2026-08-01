@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  GO_VERSION: "1.25"
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: deerngo_test
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "${{ env.GO_VERSION }}"
+
+      - name: Format check
+        run: |
+          gofmt -l . | tee /tmp/fmt-check
+          test ! -s /tmp/fmt-check
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Apply migration to test database
+        env:
+          DATABASE_URL: postgres://postgres:test@localhost:5432/deerngo_test?sslmode=disable
+        run: |
+          cat migrations/001_initial_schema.up.sql | psql "$DATABASE_URL" -v ON_ERROR_STOP=1
+
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Integration tests
+        env:
+          DEERNGO_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/deerngo_test?sslmode=disable
+        run: make test-integration
+
+      - name: Build
+        run: go build -trimpath -o /dev/null ./cmd/server
