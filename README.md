@@ -181,6 +181,17 @@ The OAuth scope is `https://www.googleapis.com/auth/youtube.readonly` (read-only
 - **401 Unauthorized**: Logs the error and alerts the operator for manual re-authentication.
 - **Interval**: A new cycle starts automatically after the configured interval.
 
+### Google Cloud Console setup
+
+**No redirect URI registration is needed.** The OAuth client is a **Desktop
+(installed) app** (`"installed"` type in `deerngo-oauth-api.json`). Google
+accepts loopback redirects (`http://localhost:<port>` / `http://127.0.0.1:<port>`)
+with any port for installed apps without console configuration.
+
+Ensure the OAuth scope `https://www.googleapis.com/auth/youtube.readonly`
+(read-only) is enabled on the consent screen, and that the app status is
+**In production** (testing-mode refresh tokens expire after 7 days).
+
 ## API surface
 
 | Method | Path | Status |
