@@ -142,6 +142,13 @@ streams. It reuses the existing `SubscriberService.Register()` with
 `source=youtube_api`, so upsert and earliest-timestamp-preservation behavior is
 identical to the HTTP endpoint.
 
+> **Hybrid capture:** streamer.bot pushes live subscription events to
+> `POST /api/v1/subscribers` (`source=streamer_bot`); the poller covers offline
+> hours (`source=youtube_api`). Both paths upsert by `youtube_handle` and
+> preserve the earliest `subscribed_at`. See
+> [`docs/streamerbot/subscriber-capture.md`](docs/streamerbot/subscriber-capture.md)
+> for the reproducible streamer.bot configuration and AC-001e failure behavior.
+
 ### One-time OAuth setup
 
 The channel owner (Deer_NGO) must authorize the app once. Since they are on a

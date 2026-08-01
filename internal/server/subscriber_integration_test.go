@@ -83,6 +83,76 @@ func TestSubscriberRegistrationRouteAgainstPostgres(t *testing.T) {
 	}
 }
 
+func TestHybridCaptureDualSourcePreservesEarliestTimestamp(t *testing.T) {
+	dsn := os.Getenv("DEERNGO_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DEERNGO_TEST_DATABASE_URL is not set")
+	}
+
+	ctx := context.Background()
+	db, err := database.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	defer db.Close()
+
+	handle := uniqueHandle(t)
+	subscriberRepository := repository.NewSubscriberRepository(db)
+	subscriberService := service.NewSubscriberService(subscriberRepository)
+	subscriberHandler := handler.NewSubscriberHandler(subscriberService)
+	app := server.New(config.Config{}, server.Dependencies{
+		SubscriberHandler: subscriberHandler.Create,
+	})
+
+	// Source 1: streamer.bot captures the subscriber live at 10:00.
+	liveTime := time.Date(2026, 7, 31, 10, 0, 0, 0, time.UTC)
+	liveJSON := `{"youtube_handle":"@` + handle + `","display_name":"Viewer One","subscribed_at":"2026-07-31T10:00:00Z","source":"streamer_bot"}`
+	liveResponse := postSubscriber(t, app, liveJSON)
+	if liveResponse.StatusCode != http.StatusCreated {
+		t.Fatalf("expected streamer_bot capture to return 201, got %d", liveResponse.StatusCode)
+	}
+	closeResponseBody(t, liveResponse)
+
+	// Source 2: YouTube API polling finds the same subscriber at 10:15
+	// (the poller calls the service directly with source=youtube_api).
+	pollTime := time.Date(2026, 7, 31, 10, 15, 0, 0, time.UTC)
+	_, _, err = subscriberService.Register(ctx, service.RegisterSubscriberInput{
+		YouTubeHandle: "@" + handle,
+		DisplayName:   "Viewer One (API)",
+		SubscribedAt:  pollTime,
+		Source:        "youtube_api",
+	})
+	if err != nil {
+		t.Fatalf("youtube_api capture: %v", err)
+	}
+
+	var stored struct {
+		DisplayName  string    `db:"display_name"`
+		SubscribedAt time.Time `db:"subscribed_at"`
+		Source       string    `db:"source"`
+	}
+	if err := db.GetContext(ctx, &stored, `SELECT display_name, subscribed_at, source FROM subscribers WHERE youtube_handle = $1`, handle); err != nil {
+		t.Fatalf("query stored subscriber: %v", err)
+	}
+	if !stored.SubscribedAt.Equal(liveTime) {
+		t.Fatalf("AC-001d: expected earliest timestamp %s preserved, got %s", liveTime, stored.SubscribedAt)
+	}
+	if stored.DisplayName != "Viewer One (API)" {
+		t.Fatalf("expected display name updated by second capture, got %q", stored.DisplayName)
+	}
+	if stored.Source != "youtube_api" {
+		t.Fatalf("expected source to reflect second capture youtube_api, got %q", stored.Source)
+	}
+
+	var count int
+	if err := db.GetContext(ctx, &count, `SELECT COUNT(*) FROM subscribers WHERE youtube_handle = $1`, handle); err != nil {
+		t.Fatalf("count subscriber rows: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("AC-001c: expected exactly one row (no duplicate), got %d", count)
+	}
+}
+
 func postSubscriber(t *testing.T, app *fiber.App, body string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, "/api/v1/subscribers", strings.NewReader(body))
