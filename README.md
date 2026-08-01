@@ -144,22 +144,34 @@ identical to the HTTP endpoint.
 
 ### One-time OAuth setup
 
-Before the poller can run, store a refresh token in the `oauth_tokens` table:
+The channel owner (Deer_NGO) must authorize the app once. Since they are on a
+different machine, the consent flow uses a **manual copy-paste** process:
 
 ```bash
-# Set env vars (or pass as flags)
-export YOUTUBE_CHANNEL_ID=UCxxxxxxxxxxxxxxxxxxxxxxxxx
-export DATABASE_URL='postgres://postgres:***@127.0.0.1:5432/deerngo?sslmode=disable'
-
-# Run the consent flow (opens browser, waits for callback on :18090)
+# Run the tool on the dev/homelab machine
 go run ./cmd/oauth-init \
   -credentials deerngo-oauth-api.json \
   -channel-id "$YOUTUBE_CHANNEL_ID" \
   -database-url "$DATABASE_URL"
 ```
 
-The tool exchanges the consent code for a refresh token and stores it in
-`oauth_tokens(provider='youtube', youtube_channel_id=$YOUTUBE_CHANNEL_ID)`.
+The tool prints a consent URL. Steps:
+
+1. Send the URL to the channel owner.
+2. They open it in their browser, log in as the channel owner, and click "Allow".
+3. Google redirects to `http://localhost:18090/callback?code=...` — the page
+   will NOT load on their machine (no server is listening there). That's expected.
+4. They copy the FULL URL from the browser address bar and send it back.
+5. You paste it into the tool when prompted.
+6. The tool exchanges the code for a refresh token and stores it in
+   `oauth_tokens(provider='youtube', youtube_channel_id=...)`.
+
+### Google Cloud Console setup
+
+Add `http://localhost:18090/callback` to the Authorized redirect URIs in your
+Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client ID.
+
+The OAuth scope is `https://www.googleapis.com/auth/youtube.readonly` (read-only).
 
 ### Poller behavior
 
@@ -168,13 +180,6 @@ The tool exchanges the consent code for a refresh token and stores it in
 - **403 quotaExceeded**: Logs the error and skips the next poll cycle.
 - **401 Unauthorized**: Logs the error and alerts the operator for manual re-authentication.
 - **Interval**: A new cycle starts automatically after the configured interval.
-
-### Google Cloud Console setup
-
-Add `http://127.0.0.1:18090/callback` to the Authorized redirect URIs in your
-Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client ID.
-
-The OAuth scope is `https://www.googleapis.com/auth/youtube.readonly` (read-only).
 
 ## API surface
 

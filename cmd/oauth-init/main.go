@@ -1,41 +1,47 @@
 // Command oauth-init performs a one-time OAuth consent flow to obtain a
 // YouTube API refresh token and stores it in the oauth_tokens table.
 //
+// Manual flow (for when the channel owner is on a different machine):
+//
+//  1. This tool prints a consent URL.
+//  2. Send the URL to the channel owner (Deer_NGO).
+//  3. They open it in their browser, log into the Google account that owns
+//     the channel, and click "Allow".
+//  4. Google redirects their browser to http://localhost:18090/callback?code=...
+//     The page will NOT load (there is no server on their machine) — that's fine.
+//  5. They copy the FULL URL from their browser's address bar and send it back.
+//  6. You paste it into this tool when prompted.
+//  7. The tool extracts the authorization code, exchanges it for a refresh
+//     token, and stores it in the database.
+//
 // Usage:
 //
 //	go run ./cmd/oauth-init \
 //	  -credentials deerngo-oauth-api.json \
 //	  -channel-id UCxxxx \
 //	  -database-url "postgres://..."
-//
-// The tool starts a local HTTP listener on 127.0.0.1:18090/callback,
-// prints a consent URL for the operator to open in a browser, waits for
-// the redirect, exchanges the authorization code for a refresh token, and
-// stores it in oauth_tokens (provider=youtube, youtube_channel_id=<channel>).
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"oat431/deerngo-bot/internal/database"
 	"oat431/deerngo-bot/internal/repository"
 )
 
 const (
-	scope        = "https://www.googleapis.com/auth/youtube.readonly"
-	redirectPort = "18090"
-	redirectPath = "/callback"
+	scope       = "https://www.googleapis.com/auth/youtube.readonly"
+	redirectURL = "http://localhost:18090/callback"
 )
 
 type oauthConfig struct {
@@ -75,72 +81,39 @@ func main() {
 		log.Fatalf("load credentials: %v", err)
 	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:"+redirectPort)
-	if err != nil {
-		log.Fatalf("start local callback listener: %v", err)
-	}
-	defer listener.Close()
-
-	redirectURL := "http://127.0.0.1:" + redirectPort + redirectPath
-
-	authURL := buildAuthURL(creds.ClientID, redirectURL)
+	authURL := buildAuthURL(creds.ClientID)
 
 	fmt.Println("\n══════════════════════════════════════════════════════")
-	fmt.Println("  YouTube OAuth Consent Flow")
+	fmt.Println("  YouTube OAuth — Manual Consent Flow")
 	fmt.Println("══════════════════════════════════════════════════════")
 	fmt.Println()
-	fmt.Println("Open this URL in your browser and authorize the app:")
+	fmt.Println("STEP 1: Send this URL to the channel owner (Deer_NGO):")
 	fmt.Println()
 	fmt.Println(authURL)
 	fmt.Println()
-	fmt.Println("Waiting for authorization callback...")
-	fmt.Println("(Ensure your Google project allows redirect URI:")
-	fmt.Printf("  %s)\n\n", redirectURL)
+	fmt.Println("STEP 2: They open it, log in as the channel owner, and click 'Allow'.")
+	fmt.Println("        Google will redirect their browser to a URL like:")
+	fmt.Printf("        %s?code=4/0Axx...\n", redirectURL)
+	fmt.Println("        The page will NOT load — that's expected and fine.")
+	fmt.Println()
+	fmt.Println("STEP 3: Ask them to copy the FULL URL from their browser's")
+	fmt.Println("        address bar and send it to you.")
+	fmt.Println()
+	fmt.Print("STEP 4: Paste the redirect URL here and press Enter:\n> ")
 
-	codeChan := make(chan string, 1)
-	errChan := make(chan error, 1)
+	reader := bufio.NewReader(os.Stdin)
+	redirectedURL, err := reader.ReadString('\n')
+	if err != nil {
+		log.Fatalf("read redirect URL: %v", err)
+	}
+	redirectedURL = strings.TrimSpace(redirectedURL)
 
-	server := &http.Server{
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != redirectPath {
-				http.NotFound(w, r)
-				return
-			}
-			code := r.URL.Query().Get("code")
-			if code == "" {
-				errStr := r.URL.Query().Get("error")
-				if errStr == "" {
-					errStr = "no code returned"
-				}
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte("Authorization failed: " + errStr))
-				errChan <- fmt.Errorf("oauth callback error: %s", errStr)
-				return
-			}
-			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte("<html><body><h1>✅ Authorization successful!</h1><p>You can close this window.</p></body></html>"))
-			codeChan <- code
-		}),
+	authCode, err := extractAuthCode(redirectedURL)
+	if err != nil {
+		log.Fatalf("extract authorization code: %v", err)
 	}
 
-	go func() {
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errChan <- err
-		}
-	}()
-
-	var authCode string
-	select {
-	case authCode = <-codeChan:
-	case err := <-errChan:
-		log.Fatalf("oauth callback: %v", err)
-	case <-time.After(5 * time.Minute):
-		log.Fatal("oauth consent timed out after 5 minutes")
-	}
-
-	_ = server.Shutdown(context.Background())
-
-	refreshToken, err := exchangeCodeForToken(creds, authCode, redirectURL)
+	refreshToken, err := exchangeCodeForToken(creds, authCode)
 	if err != nil {
 		log.Fatalf("exchange code for token: %v", err)
 	}
@@ -157,7 +130,8 @@ func main() {
 		log.Fatalf("store refresh token: %v", err)
 	}
 
-	fmt.Println("\n✅ Refresh token stored successfully in oauth_tokens table.")
+	fmt.Println()
+	fmt.Println("✅ Refresh token stored successfully in oauth_tokens table.")
 	fmt.Printf("   Provider: youtube, Channel: %s\n", *channelID)
 	fmt.Println("   The polling scheduler will use this token automatically.")
 }
@@ -175,7 +149,7 @@ func loadCredentials(path string) (*oauthConfig, error) {
 	return &creds.Installed, nil
 }
 
-func buildAuthURL(clientID, redirectURL string) string {
+func buildAuthURL(clientID string) string {
 	params := url.Values{
 		"client_id":     {clientID},
 		"redirect_uri":  {redirectURL},
@@ -187,7 +161,24 @@ func buildAuthURL(clientID, redirectURL string) string {
 	return "https://accounts.google.com/o/oauth2/auth?" + params.Encode()
 }
 
-func exchangeCodeForToken(creds *oauthConfig, code, redirectURL string) (string, error) {
+func extractAuthCode(redirectedURL string) (string, error) {
+	parsed, err := url.Parse(redirectedURL)
+	if err != nil {
+		return "", fmt.Errorf("parse redirect URL: %w", err)
+	}
+
+	code := parsed.Query().Get("code")
+	if code == "" {
+		if errMsg := parsed.Query().Get("error"); errMsg != "" {
+			return "", fmt.Errorf("Google returned error: %s", errMsg)
+		}
+		return "", fmt.Errorf("no code parameter found in the redirect URL")
+	}
+
+	return code, nil
+}
+
+func exchangeCodeForToken(creds *oauthConfig, code string) (string, error) {
 	form := url.Values{
 		"client_id":     {creds.ClientID},
 		"client_secret": {creds.ClientSecret},
@@ -219,7 +210,7 @@ func exchangeCodeForToken(creds *oauthConfig, code, redirectURL string) (string,
 	}
 
 	if tokenResponse.RefreshToken == "" {
-		return "", fmt.Errorf("no refresh_token in response — you may need to revoke access and retry with prompt=consent")
+		return "", fmt.Errorf("no refresh_token in response — the channel owner may need to revoke access at https://myaccount.google.com/permissions and retry")
 	}
 
 	return tokenResponse.RefreshToken, nil
